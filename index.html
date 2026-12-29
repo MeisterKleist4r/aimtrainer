@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Retro FPS Aim Trainer</title>
+<meta name="claude:search" content="A first-person aim trainer in the style of early-2000s tactical shooters. Shoot pop-up, moving or timed targets with a rifle, adjust crosshair and targets, and beat your high scores.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--panel:#3d4750;--hi:#7c8994;--lo:#1c2228;--ink:#eef1ee;--acc:#f2d675;--bg:#14181c;color-scheme:dark}
+html,body{margin:0;height:100%;background:var(--bg);overflow:hidden;font:14px Verdana,Tahoma,sans-serif;color:var(--ink)}
+canvas{position:fixed;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none}
+#menu{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0008}
+.box{background:var(--panel);border:2px solid;border-color:var(--hi) var(--lo) var(--lo) var(--hi);padding:14px 18px;width:min(440px,90vw);max-height:90%;overflow:auto}
+h1{margin:0 0 10px;font-size:20px;color:var(--acc)}
+label{display:flex;justify-content:space-between;align-items:center;margin:6px 0;gap:10px}
+select,input,button{font:inherit;background:var(--lo);color:var(--ink);border:2px solid;border-color:var(--lo) var(--hi) var(--hi) var(--lo)}
+select,input[type=range]{width:55%}
+button{background:var(--panel);border-color:var(--hi) var(--lo) var(--lo) var(--hi);padding:7px 16px;cursor:pointer;margin-top:8px}
+button:active{border-color:var(--lo) var(--hi) var(--hi) var(--lo)}
+.row{display:flex;gap:6px}.row button{padding:7px 10px;white-space:nowrap}
+p{margin:8px 0;line-height:1.5}
+label:has(:disabled){opacity:.4}
+table{width:100%;border-collapse:collapse;background:var(--lo)}th,td{padding:4px 8px;text-align:right}th:first-child{text-align:left}.y{color:var(--acc)}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="menu"><div id="box" class="box">
+<h1>Retro FPS Aim Trainer</h1>
+<p id="result">Hit as many targets as you can in 60 seconds.</p>
+<table id="stats" hidden></table>
+<label>Drill<select id="mode"><option value="static">Gridshot (still targets)</option><option value="move">Strafers (moving)</option><option value="reflex">Reflex (they vanish)</option><option value="track">Tracking (one strafing target)</option></select></label>
+<label>Volume<input id="vol" type="range" min="0" max="100" value="60"></label>
+<label>Target health<select id="hp"><option value="1">Low: 1 hit</option><option value="2">Medium: 1 head or 2 body</option><option value="4">High: 2 head or 4 body</option><option value="6">Max: 3 head or 6 body</option></select></label>
+<label>Sensitivity<input id="sens" type="range" min="2" max="40" value="12"></label>
+<label>Disable recoil and spray<input id="norec" type="checkbox"></label>
+<label>Infinite ammo<input id="inf" type="checkbox" checked></label>
+<p>Tracking always turns recoil off and ammo infinite.</p>
+<div class="row"><button id="openStats">Stats</button><button id="open">More settings</button><button id="go">Start round</button><button id="fresh" hidden>New drill</button></div>
+<p>Hold click: fire. R: reload. P or Esc: pause. Space: play or resume.</p>
+</div><div id="custom" class="box" hidden>
+<h1>More settings</h1>
+<label>Target type<select id="shape"><option value="man">Cutout (headshot bonus)</option><option value="disc">Round plate</option></select></label>
+<label>Target size<input id="size" type="range" min="50" max="160" value="100"></label>
+<label>Target primary color<input id="tcol" type="color" value="#c8553d"></label>
+<label>Target secondary color<input id="tcol2" type="color" value="#d9b48a"></label>
+<label>Crosshair color<input id="xcol" type="color" value="#50ff50"></label>
+<label>Crosshair length<input id="len" type="range" min="0" max="20" value="7"></label>
+<label>Crosshair gap<input id="gap" type="range" min="0" max="15" value="4"></label>
+<label>Crosshair thickness<input id="thk" type="range" min="1" max="5" value="2"></label>
+<label>Center dot<input id="dot" type="checkbox"></label>
+<label>Change spray pattern<input id="ak" type="checkbox"></label>
+<label>Hitmarker opacity<input id="hma" type="range" min="0" max="100" value="100"></label>
+<button id="back">Back</button>
+</div><div id="statbox" class="box" hidden>
+<h1 id="stitle">Best sessions</h1>
+<table id="all"></table>
+<div class="row"><button id="back2">Back</button><button id="swap">Target type</button></div>
+</div></div>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d');
+const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+const ids=['mode','shape','size','tcol','sens','xcol','len','gap','thk','dot','norec','inf','vol','hp','ak','tcol2','hma'];
+const saved=store.get('rh-cfg')||{};
+if(!saved.v2)delete saved.inf;
+ids.forEach(i=>{const e=$(i);if(i in saved)e[e.type=='checkbox'?'checked':'value']=saved[i]});
+let cfg={};
+const newBtn=()=>{$('fresh').hidden=!(state=='pause'&&['mode','shape','size','norec','inf','hp'].some(k=>(R.mode=='track'&&(k=='norec'||k=='inf'||k=='hp'))?false:cfg[k]!=R[k]))};
+let keep=null;
+function sync(){const t=$('mode').value=='track';
+ if(t&&!keep){keep={norec:$('norec').checked,inf:$('inf').checked};$('norec').checked=$('inf').checked=true}
+ else if(!t&&keep){$('norec').checked=keep.norec;$('inf').checked=keep.inf;keep=null}
+ for(const i of['norec','inf','hp'])$(i).disabled=t}
+const read=()=>{ids.forEach(i=>{const e=$(i);cfg[i]=e.type=='checkbox'?e.checked:e.value});if(keep)Object.assign(cfg,keep);cfg.v2=1;store.set('rh-cfg',cfg)};
+sync();read();ids.forEach(i=>$(i).oninput=()=>{sync();read();newBtn()});
+
+const guns={rifle:{name:'Rifle',mag:30,res:90,rate:.1,kick:.011,reload:2.4,auto:true}};
+let hm=null,hs=null,mark=0,markHead=false,R={},turn=0,gun='rifle',ammo,W,H,F,yaw=0,pitch=0,mx=0,my=0,free=false,touch=false,state='menu',targets=[],holes=[],fx=[],down=false,cool=0,rel=0,recoil=0,time=60,score=0,shots=0,hits=0,heads=0,flash=0,msg='',msgT=0,kickZ=0;
+const EYE=1.6;
+const SPRAY=[[0,0],[1,7],[-1,18],[1,33],[3,50],[2,67],[-3,82],[-7,94],[-4,104],[8,109],[22,111],[36,113],[46,116],[38,120],[20,122],[-4,123],[-24,121],[-42,124],[-55,126],[-60,128],[-48,131],[-28,130],[-5,128],[20,129],[40,132],[52,134],[56,133],[42,136],[22,137],[5,138]];
+// AK pattern: shot positions traced from a reference chart, in chart pixels
+const AK=[[432,1233],[449,1198],[432,1107],[444,963],[449,812],[387,651],[348,515],[283,418],[365,346],[573,366],[682,354],[823,312],[838,287],[694,269],[640,280],[618,299],[546,245],[479,193],[343,200],[281,257],[251,242],[179,245],[231,193],[281,195],[199,168],[325,178],[303,170],[465,185],[690,290],[759,290]];
+let burst=0,px=0,py=0,tx=0,ty=0;
+function resize(){const d=devicePixelRatio||1;W=innerWidth;H=innerHeight;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0);F=Math.max(W/2,H*.8)}
+addEventListener('resize',resize);resize();
+
+let ac;
+function noise(dur,freq,vol){vol*=cfg.vol/60;if(!ac||!vol)return;const n=ac.sampleRate*dur|0,b=ac.createBuffer(1,n,ac.sampleRate),d=b.getChannelData(0);for(let i=0;i<n;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/n,3);const s=ac.createBufferSource(),f=ac.createBiquadFilter(),v=ac.createGain();s.buffer=b;f.type='lowpass';f.frequency.value=freq;v.gain.value=vol;s.connect(f);f.connect(v);v.connect(ac.destination);s.start()}
+function ping(freq,dur){const vol=.08*cfg.vol/60;if(!ac||!vol)return;const o=ac.createOscillator(),v=ac.createGain();o.type='square';o.frequency.value=freq;v.gain.setValueAtTime(vol,ac.currentTime);v.gain.exponentialRampToValueAtTime(.001,ac.currentTime+dur);o.connect(v);v.connect(ac.destination);o.start();o.stop(ac.currentTime+dur)}
+
+// camera
+function view([x,y,z]){y-=EYE;const s=Math.sin(yaw),c=Math.cos(yaw),x1=x*c-z*s,z1=x*s+z*c,cp=Math.cos(pitch),sp=Math.sin(pitch);return[x1,y*cp-z1*sp,y*sp+z1*cp]}
+const scr=p=>[W/2+p[0]/p[2]*F,H/2-p[1]/p[2]*F];
+function poly(pts,col){const v=pts.map(view),o=[];v.forEach((a,i)=>{const b=v[(i+1)%v.length];if(a[2]>.2)o.push(a);if((a[2]>.2)!=(b[2]>.2)){const t=(.2-a[2])/(b[2]-a[2]);o.push(a.map((q,k)=>q+(b[k]-q)*t))}});if(o.length<3)return;g.beginPath();o.map(scr).forEach((p,i)=>i?g.lineTo(...p):g.moveTo(...p));g.fillStyle=col;g.fill()}
+const quad=(x0,y0,z0,x1,y1,z1,col)=>poly(y0==y1?[[x0,y0,z0],[x1,y0,z0],[x1,y0,z1],[x0,y0,z1]]:[[x0,y0,z0],[x1,y0,z1],[x1,y1,z1],[x0,y1,z0]],col);
+function box(x,z,w,h,d,y=0){const s=x<0?x+w:x;quad(s,y,z,s,y+h,z+d,'#5b4a30');quad(x,y,z,x+w,y+h,z,'#8a7048');quad(x+.08,y+h/2-.05,z-.01,x+w-.08,y+h/2+.05,z-.01,'#5b4a30');if(y+h<EYE)quad(x,y+h,z,x+w,y+h,z+d,'#a3875a')}
+const BOXES=[[-16,13,1.6,1.6,1.6],[-15.6,13.2,1,1,1,1.6],[13.8,15,2.2,1.3,1.3],[-16,7,1.1,1.1,1.1],[14.8,8,1.2,2,1.2]];
+// ray from the eye against an axis-aligned block: entry and exit distance and axis
+function slab(lo,hi,d){const o=[0,EYE,0];let n=-1e9,f=1e9,na=0,fa=0;for(let k=0;k<3;k++){if(Math.abs(d[k])<1e-9){if(o[k]<lo[k]||o[k]>hi[k])return null;continue}let a=(lo[k]-o[k])/d[k],b=(hi[k]-o[k])/d[k];if(a>b)[a,b]=[b,a];if(a>n){n=a;na=k}if(b<f){f=b;fa=k}}return n<=f&&f>0?{n,f,na,fa}:null}
+function wallHole(d){const r=slab([-16,0,-2],[16,6,18],d);if(!r)return;let t=r.f,k=r.fa;
+ for(const[x,z,w,h,dp,y=0]of BOXES){const b=slab([x,y,z],[x+w,y+h,z+dp],d);if(b&&b.n>0&&b.n<t){t=b.n;k=b.na}}
+ holes.push({p:d.map((v,i)=>v*t*.997+(i==1?EYE:0)),k});if(holes.length>150)holes.shift()}
+function drawHole({p,k}){for(const[r,col]of[[.045,'#b5aa96'],[.025,'#0c0c0c']])poly(Array.from({length:10},(_,i)=>{const q=[...p];q[(k+1)%3]+=Math.cos(i*.628)*r;q[(k+2)%3]+=Math.sin(i*.628)*r;return q}),col)}
+function room(){
+ quad(-16,0,-2,16,0,18,'#77736a');
+ for(let z=2;z<18;z+=2)quad(-16,0,z,16,0,z+.03,'#66635b');
+ for(let x=-12;x<=12;x+=3)quad(x-.05,0,2,x+.05,0,16,'#b9a14a');
+ quad(-16,6,-2,16,6,18,'#353a3e');
+ for(const x of[-16,16]){quad(x,0,-2,x,6,18,'#3a3f3c');for(let z=-1;z<18;z+=1)quad(x,1.2,z,x,6,z+.4,'#313633');quad(x,0,-2,x,1.2,18,'#222625')}
+ quad(-16,0,18,16,6,18,'#37322c');quad(-16,0,17.99,16,1,17.99,'#24211d');
+ for(let i=0;i<7;i++){const x=-13.75+i*4.25;quad(x,4,17.98,x+2,5,17.98,'#cfe0e6')}
+ quad(-16,0,-2,16,6,-2,'#37322c');
+ for(let x=-14;x<15;x+=4){for(let z=4;z<16;z+=5)quad(x+.6,5.98,z,x+1.4,5.98,z+1.2,'#e9e6c8')}
+ BOXES.forEach(b=>box(...b))
+}
+
+function spawn(){const s=R.size/100;let t,n=0;do{t={x:Math.random()*18-9,y:R.shape=='man'?0:R.mode=='track'?1.6:.7+Math.random()*2.2,z:7+Math.random()*6,s,age:0,hp:+R.hp,marks:[],v:R.mode=='move'?(Math.random()<.5?-1:1)*(1.2+Math.random()*2):R.mode=='track'?3:0}}while(++n<20&&targets.some(o=>Math.abs(o.x-t.x)<1.2));targets.push(t)}
+function disc(x,y,z,r,col){poly(Array.from({length:18},(_,i)=>[x+Math.cos(i*.349)*r,y+Math.sin(i*.349)*r,z]),col)}
+function drawT(t){const{x,y,z,s}=t;if(R.shape=='disc'){quad(x-.03,0,z+.01,x+.03,y,z+.01,'#2b2b2b');disc(x,y,z,.38*s,cfg.tcol);disc(x,y,z-.001,.25*s,cfg.tcol2);disc(x,y,z-.002,.12*s,cfg.tcol)}else{quad(x-.3*s,0,z,x+.3*s,.12,z,'#222');quad(x-.05,0,z+.01,x+.05,.8*s,z+.01,'#4a3b25');poly([[x-.25*s,.6*s,z],[x+.25*s,.6*s,z],[x+.38*s,1.45*s,z],[x+.14*s,1.55*s,z],[x-.14*s,1.55*s,z],[x-.38*s,1.45*s,z]],cfg.tcol);disc(x,1.75*s,z-.001,.2*s,cfg.tcol2)}
+ for(const[u,v]of t.marks){disc(x+u,v,z-.003,.035,'#e8ddc8');disc(x+u,v,z-.004,.022,'#111')}}
+function fire(){
+ const w=guns[gun],a=ammo[gun];if(state!='play'||rel>0||cool>0)return;
+ if(!R.inf&&!a[0]){ping(180,.05);reload();return}
+ if(!R.inf)a[0]--;shots++;cool=w.rate;flash=.05;kickZ=1;noise(.18,2600,.5);
+ const i=Math.min(29,burst|0),over=burst-29;
+ tx=SPRAY[i][0]*.5/1000;ty=SPRAY[i][1]/1000;
+ if(R.inf&&over>=1){tx=Math.sin(over*.35)*.016;ty=.136}
+ if(cfg.ak){
+  // past shot 30 (infinite ammo), sweep back and forth over shots 10 to 30
+  const m=Math.max(0,over)%40,n=R.inf&&over>=1?(m<=20?29-m:m-11):i;
+  tx=(AK[n][0]-432)*.000128;ty=(1233-AK[n][1])*.000128}
+ if(R.norec)tx=ty=0;
+ const sp=R.norec?0:Math.min(i,8)*(cfg.ak?.0002:.0012),j=()=>(Math.random()-.5)*sp;burst=R.inf?burst+1:Math.min(30,burst+1);
+ let cx=free?(mx-W/2)/F:0,cy=free?(H/2-my)/F:0;cx+=tx+j();cy+=ty+j();
+ const cp=Math.cos(pitch),sn=Math.sin(pitch),z1=cp-cy*sn,d=[cx*Math.cos(yaw)+z1*Math.sin(yaw),sn+cy*cp,z1*Math.cos(yaw)-cx*Math.sin(yaw)];
+ 
+ let best,at,bt=1e9,head=false;
+ for(const t of targets){const k=t.z/d[2];if(k<0||k>bt)continue;const px=d[0]*k-t.x,py=EYE+d[1]*k,s=t.s;let h=false,b;
+  if(R.shape=='disc'){const r=Math.hypot(px,py-t.y);h=r<.12*s;b=r<.38*s}else{h=Math.hypot(px,py-1.75*s)<.2*s;b=h||(Math.abs(px)<.33*s&&py>.6*s&&py<1.55*s)}
+  if(b){best=t;bt=k;head=h;at=[px,py]}}
+ if(best){mark=.07;markHead=head;hits++;if(head)heads++;
+  hm={t:best,at};best.marks.push(at);if(best.marks.length>30)best.marks.shift();
+  const track=R.mode=='track';if(!track)best.hp-=head?2:1;
+  if(track||best.hp<=0){const pts=track?(head?20:10):(head?200:100)+(R.mode=='reflex'?Math.max(0,100-best.age*80|0):0);score+=pts;msg=(head?(R.shape=='disc'?'Bullseye  +':'Headshot  +'):'+')+pts;msgT=.7;if(!track){targets.splice(targets.indexOf(best),1);spawn()}}
+  ping(head?1500:800,head?.18:.07)}
+ else wallHole(d)
+}
+function reload(){const w=guns[gun],a=ammo[gun];if(R.inf||rel>0||a[0]==w.mag||!a[1]||state!='play')return;rel=w.reload;noise(.08,1500,.3)}
+function start(){
+ if(state!='pause'){read();R={...cfg};if(R.mode=='track'){R.norec=R.inf=true}turn=0;score=shots=hits=heads=0;time=60;targets=[];holes=[];gun='rifle';ammo={rifle:[30,90]};mark=msgT=flash=0;hm=null;rel=recoil=yaw=pitch=burst=px=py=tx=ty=0;for(let i=0;i<(R.mode=='static'?4:R.mode=='track'?1:3);i++)spawn()}
+ try{ac=ac||new AudioContext();ac.resume()}catch(e){}
+ state='play';$('stats').hidden=true;$('fresh').hidden=true;$('menu').style.display='none';
+}
+let everLocked=false,pending=0,fresh=false;
+// after Esc the browser refuses mouse capture for a moment, so keep asking and start once it agrees
+function grab(){if(!pending)return;try{const p=cv.requestPointerLock();if(p)p.catch(()=>{})}catch(e){}setTimeout(()=>{if(Date.now()<pending)grab();else pending=0},100)}
+function begin(){if(fresh)state='menu';fresh=false;show('box');start()}
+function play(t,isNew=false){if(pending)return;fresh=isNew;if(!everLocked||t||free){begin();lock(t)}else{pending=Date.now()+3000;$('result').textContent='Resuming...';grab()}}
+// if the browser refuses to recapture the mouse, stay on the menu
+const fail=()=>{if(everLocked)pause();else{free=true;yaw=pitch=0}};
+function lock(t){touch=t;free=t||!cv.requestPointerLock;if(free){yaw=pitch=0;return}try{const p=cv.requestPointerLock();if(p)p.catch(fail)}catch(e){fail()}}
+function pause(){if(state!='play')return;state='pause';down=false;$('go').textContent='Resume';$('result').textContent='Paused. Changing drill or targets applies next round.';$('menu').style.display='flex';newBtn();if(document.pointerLockElement)document.exitPointerLock()}
+const DRILLS={static:'Gridshot',move:'Strafers',reflex:'Reflex',track:'Tracking'},HP={1:'Low',2:'Medium',4:'High',6:'Max'};
+const statKey=(m,h,sh)=>'rh-st-'+m+(m=='track'?'':'-'+h)+(sh=='disc'?'-disc':'');
+// carry over bests saved under the older, more detailed keys
+try{for(const key of Object.keys(localStorage)){const m=key.match(/^rh-best-wide-(static|move|reflex|track)-(man|disc)-\d+(?:-nr)?(?:-inf)?(?:-hp(\d))?(-s)?$/);if(!m)continue;const v=store.get(key),rec=m[4]?v:{score:v},k=statKey(m[1],m[3]||1,m[2]),cur=store.get(k);if(rec&&(!cur||rec.score>cur.score))store.set(k,rec)}}catch(e){}
+let view2='man';
+function fillStats(){$('stitle').textContent=`Best sessions (${view2=='disc'?'Round plate':'Cutout'})`;let h='<tr><th>Drill, health</th><th>Score</th><th>Acc.</th><th>Hits</th><th>Shots</th><th>'+(view2=='disc'?'Bulls':'Head')+'</th></tr>';
+ for(const m in DRILLS)for(const hp of m=='track'?[1]:[1,2,4,6]){const b=store.get(statKey(m,hp,view2))||{},c=(p,u='')=>`<td>${b[p]===undefined?'-':+b[p]+u}</td>`;h+=`<tr><th>${DRILLS[m]}${m=='track'?'':', '+HP[hp]}</th>${c('score')}${c('acc','%')}${c('hits')}${c('shots')}${c('heads')}</tr>`}
+ $('all').innerHTML=h}
+function end(){state='menu';down=false;const k=statKey(R.mode,R.hp,R.shape),me={score,acc:shots?Math.round(hits/shots*100):0,shots,hits,heads};
+ let best=store.get(k);
+ const isNew=!best||score>best.score;if(isNew){best=me;store.set(k,me)}
+ const row=(n,p,u='')=>`<tr><th>${n}</th><td class="y">${best[p]===undefined?'-':+best[p]+u}</td><td class="${me[p]>=best[p]?'y':''}">${me[p]+u}</td></tr>`;
+ $('stats').innerHTML=`<tr><th></th><th class="y">Best session</th><th class="${isNew?'y':''}">This session</th></tr>`+row('Score','score')+row('Accuracy','acc','%')+row('Shots','shots')+row('Hits','hits')+row(R.shape=='disc'?'Bullseyes':'Headshots','heads');
+ $('stats').hidden=false;$('result').textContent=isNew?'Time. That is a new best.':'Time.';$('go').textContent='Play again';$('menu').style.display='flex';if(document.pointerLockElement)document.exitPointerLock()}
+const show=id=>{if(id!='box')pending=0;for(const i of['box','custom','statbox'])$(i).hidden=i!=id};
+$('open').onclick=()=>show('custom');$('swap').onclick=()=>{view2=view2=='disc'?'man':'disc';fillStats()};
+$('openStats').onclick=()=>{view2=cfg.shape;fillStats();show('statbox')};$('back').onclick=$('back2').onclick=()=>show('box');
+$('go').onclick=e=>play(e.pointerType=='touch');
+$('fresh').onclick=e=>play(e.pointerType=='touch',true);
+document.addEventListener('pointerlockerror',fail);
+document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement){everLocked=true;if(pending){pending=0;free=touch=false;begin()}}else if(!free)pause()});
+cv.onpointerdown=e=>{if(e.button)return;mx=e.clientX;my=e.clientY;if(state!='play')return;if(e.pointerType=='touch'){touch=true;free=true}down=true;fire()};
+addEventListener('pointerup',()=>down=false);
+addEventListener('pointermove',e=>{mx=e.clientX;my=e.clientY;if(state=='play'&&!free&&document.pointerLockElement){const s=cfg.sens/10000;yaw+=e.movementX*s;pitch=Math.max(-1,Math.min(1,pitch-e.movementY*s))}});
+addEventListener('keydown',e=>{if(e.code=='KeyR')reload();if(e.code=='KeyP'&&!e.repeat){if(state=='play')pause();else if(state=='pause')play(false)}if(e.code!='Escape'&&e.code!='Space')return;e.preventDefault();if(e.repeat)return;
+ if(e.code=='Escape'){if(state=='play')pause();else show('box')}
+ else if(state!='play'){document.activeElement.blur();play(false)}});
+addEventListener('blur',pause);
+
+function shape(col,p){g.fillStyle=col;g.beginPath();p.forEach((q,i)=>i?g.lineTo(q[0],q[1]):g.moveTo(q[0],q[1]));g.fill()}
+// low-poly viewmodel: tapered beams in gun space (side, up, forward), flat shaded
+const sub=(a,b)=>a.map((v,i)=>v-b[i]),dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],norm=a=>{const l=Math.hypot(...a)||1;return a.map(v=>v/l)},cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+let faces=[];
+let O,S,U,D;
+function aimGun(){
+ const d=rel>0?Math.sin(Math.PI*(1-rel/guns[gun].reload)):0,f=Math.min(W,H*1.6)*.7,m=free&&state=='play';
+ O=[.2,-.19+kickZ*.008-d*.07,.55-kickZ*.04];
+ D=norm(sub([m?(mx-W/2)/f*5:0,m?(H/2-my)/f*5:0,5],O));S=norm(cross([0,1,0],D));U=cross(D,S)}
+const place=([u,v,w])=>O.map((o,k)=>o+S[k]*u+U[k]*v+D[k]*w);
+function beam(col,a,b,w0,h0,w1=w0,h1=h0){
+ a=place(a);b=place(b);const d=norm(sub(b,a)),s=norm(cross(Math.abs(d[1])>.9?[0,0,1]:[0,1,0],d)),t=cross(d,s);
+ const ring=(p,w,h)=>[[-1,-1],[1,-1],[1,1],[-1,1]].map(([i,j])=>p.map((v,k)=>v+s[k]*w*i+t[k]*h*j));
+ const P=ring(a,w0,h0),Q=ring(b,w1,h1),mid=a.map((v,k)=>(v+b[k])/2),all=[P,Q];
+ for(let i=0;i<4;i++){const j=(i+1)%4;all.push([P[i],P[j],Q[j],Q[i]])}
+ for(const q of all){const c=[0,1,2].map(k=>(q[0][k]+q[1][k]+q[2][k]+q[3][k])/4);let n=norm(cross(sub(q[2],q[0]),sub(q[3],q[1])));if(dot(n,sub(c,mid))<0)n=n.map(v=>-v);
+  if(dot(n,c)<0){const l=.5+.65*Math.max(0,dot(n,[-.4,.85,-.33]));faces.push({q,z:Math.hypot(...c),c:`rgb(${col.map(v=>v*l|0)})`})}}
+}
+const STEEL=[72,76,80],DARK=[42,44,48],WOOD=[150,82,34],SKIN=[196,156,112],GLOVE=[44,46,40],SLEEVE=[190,170,128];
+function hand(wrist,palm,elbow){beam(SLEEVE,elbow,wrist,.06,.06,.038,.038);beam(SKIN,wrist,palm,.032,.03);beam(SKIN,palm,[palm[0]+.022,palm[1]+.022,palm[2]+.012],.022,.014,.012,.01)}
+const ease=(p,a,b)=>{const t=Math.max(0,Math.min(1,(p-a)/(b-a)));return t*t*(3-2*t)},mix=(a,b,t)=>a.map((v,k)=>v+(b[k]-v)*t);
+function viewmodel(){
+ aimGun();faces=[];let muzzle;
+ // reload: reach for the magazine, pull it down off screen, seat a new one, return
+ const p=rel>0?1-rel/guns[gun].reload:0,grab=ease(p,0,.18)*(1-ease(p,.82,1)),drop=(ease(p,.22,.45)-ease(p,.55,.76))*.6;
+ const support=(rest,hold,elbow)=>{const at=([x,y,z])=>[x,y-drop,z];hand(mix(rest[0],at(hold[0]),grab),mix(rest[1],at(hold[1]),grab),mix(elbow,at(elbow),grab*.7))};
+ {
+  beam(WOOD,[0,-.035,-.24],[0,.005,-.04],.022,.055,.02,.03);
+  beam(STEEL,[0,0,-.04],[0,0,.1],.028,.035);beam(STEEL,[0,0,.1],[0,0,.24],.028,.035);
+  beam(DARK,[0,.043,-.02],[0,.043,.23],.021,.012);beam([185,188,190],[-.03,.012,.08],[-.03,.012,.17],.004,.012);
+  beam(WOOD,[0,-.008,.24],[0,-.008,.44],.03,.028,.025,.023);
+  beam(WOOD,[0,.035,.25],[0,.033,.42],.018,.014);
+  beam(DARK,[0,.035,.42],[0,.033,.56],.01,.01);
+  beam(STEEL,[0,0,.44],[0,0,.68],.012,.012);
+  beam(DARK,[0,.005,.6],[0,.07,.62],.008,.012,.004,.006);
+  beam(DARK,[0,.05,.22],[0,.068,.23],.016,.01);
+  beam(DARK,[0,0,.68],[0,0,.73],.017,.017);
+  [[-.03,.14],[-.09,.155],[-.145,.185],[-.19,.225],[-.225,.275]].reduce((a,b)=>(beam(DARK,[0,a[0]-drop,a[1]],[0,b[0]-drop,b[1]],.018,.035),b));
+  beam(DARK,[0,-.03,.01],[0,-.13,-.035],.018,.028);
+  hand([.04,-.1,-.08],[.012,-.075,-.015],[.14,-.3,-.2]);
+  support([[-.07,-.085,.29],[-.022,-.05,.34]],[[-.075,-.18,.15],[-.028,-.14,.19]],[-.27,-.29,.02]);
+  muzzle=place([0,0,.78]);
+ }
+ const f=Math.min(W,H*1.6)*.7,pr=p=>[W/2+p[0]/p[2]*f,H/2-p[1]/p[2]*f];
+ if(flash>0){const[x,y]=pr(muzzle);shape('#ffd966',Array.from({length:12},(_,i)=>{const r=(i%2?.022:.08)*f;return[x+Math.cos(i*.524)*r,y+Math.sin(i*.524)*r]}))}
+ faces.sort((a,b)=>b.z-a.z).forEach(o=>{shape(o.c,o.q.map(pr));g.strokeStyle=o.c;g.lineWidth=1;g.stroke()});
+}
+function text(s,x,y,size,al='left',col='#fff'){g.font=`bold ${size}px Verdana,sans-serif`;g.textAlign=al;g.fillStyle='#000a';g.fillText(s,x+2,y+2);g.fillStyle=col;g.fillText(s,x,y)}
+function hud(){
+ const x=free&&state=='play'?mx:W/2,y=(free&&state=='play'?my:H/2),L=+cfg.len,G=+cfg.gap+recoil*F*.25,T=+cfg.thk;
+ g.fillStyle=cfg.xcol;g.fillRect(x-G-L,y-T/2,L,T);g.fillRect(x+G,y-T/2,L,T);g.fillRect(x-T/2,y-G-L,T,L);g.fillRect(x-T/2,y+G,T,L);if(cfg.dot)g.fillRect(x-T/2,y-T/2,T,T);
+ if(hs&&state=='play'){const[x,y]=hs;g.globalAlpha=cfg.hma/100;g.lineCap='round';for(const[col,w]of[['#111',4],[markHead?'#e01b1b':'#fff',2]]){g.strokeStyle=col;g.lineWidth=w;g.beginPath();for(const[i,j]of[[-1,-1],[1,-1],[1,1],[-1,1]]){g.moveTo(x+i*6,y+j*6);g.lineTo(x+i*13,y+j*13)}g.stroke()}g.lineCap='butt';g.globalAlpha=1}
+ const s=Math.max(15,Math.min(28,W/36)),a=ammo?ammo[gun]:[30,90],t=Math.ceil(time);
+ text('Score '+score,16,s+12,s);text(`0:${String(t).padStart(2,'0')}`.replace('0:60','1:00'),W/2,s+12,s,'center');
+ text(R.inf?'\u221e':`${a[0]} | ${a[1]}`,W-16,H-20,s,'right');text(rel>0?'Reloading':guns[gun].name,W-16,H-28-s,s*.6,'right');
+ text(`Accuracy ${shots?Math.round(hits/shots*100):100}%`,16,s+36,14);
+ if(msgT>0)text(msg,W-16,30,16,'right')
+}
+let last=0;
+function loop(ts){
+ const dt=Math.min(.05,(ts-last)/1000);last=ts;
+ if(state=='play'){
+  time-=dt;cool-=dt;flash-=dt;msgT-=dt;mark-=dt;kickZ=Math.max(0,kickZ-dt*9);
+  if(cool<-.03||rel>0){burst=Math.max(0,Math.min(burst,30)-dt*70);const k=Math.exp(-dt*18);tx*=k;ty*=k}
+  const e=1-Math.exp(-dt*25);px+=(tx/2-px)*e;py+=(ty/2-py)*e;recoil=ty/3;
+  if(free&&(!touch||down)){const q=mx/W-.5;if(Math.abs(q)>.3)yaw=Math.max(-1.3,Math.min(1.3,yaw+Math.sign(q)*(Math.abs(q)-.3)*dt*9))}
+  if(rel>0){rel-=dt;if(rel<=0){const a=ammo[gun],n=Math.min(guns[gun].mag-a[0],a[1]);a[0]+=n;a[1]=a[1]-n||guns[gun].res}}
+  if(down&&guns[gun].auto)fire();
+  for(const t of[...targets]){t.age+=dt;if(R.mode=='track'&&(turn-=dt)<=0){turn=.3+Math.random()*1.1;t.v=(Math.random()<.5?-1:1)*(2+Math.random()*3)}t.x+=t.v*dt;if(Math.abs(t.x)>11){t.x=Math.sign(t.x)*11;t.v*=-1}if(R.mode=='reflex'&&t.age>1.6){targets.splice(targets.indexOf(t),1);spawn()}}
+  if(time<=0){time=0;end()}
+ }
+ g.fillStyle='#353a3e';g.fillRect(0,0,W,H);yaw+=px;pitch+=py;room();
+ holes.forEach(drawHole);
+ [...targets].sort((a,b)=>b.z-a.z).forEach(drawT);
+ hs=null;if(mark>0&&hm){const q=view([hm.t.x+hm.at[0],hm.at[1],hm.t.z]);if(q[2]>.2)hs=scr(q)}yaw-=px;pitch-=py;viewmodel();hud();requestAnimationFrame(loop)
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
